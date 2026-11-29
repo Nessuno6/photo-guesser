@@ -73,8 +73,8 @@ class PhotoRepository(private val context: Context) {
         counts.map { (id, v) -> Album(id, v.first, v.second) }.sortedByDescending { it.count }
     }
 
-    /** [bucketId] = only that album (the photo pool); null = the whole gallery. */
-    fun galleryPhotos(bucketId: Long? = null): Flow<List<LocalPhoto>> = flow {
+    /** [bucketIds] = only those albums (the photo pool); empty = the whole gallery. */
+    fun galleryPhotos(bucketIds: Set<Long> = emptySet()): Flow<List<LocalPhoto>> = flow {
         loadLocationCache()
         val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         val projection = arrayOf(
@@ -88,9 +88,10 @@ class PhotoRepository(private val context: Context) {
         val args = Bundle().apply {
             putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.Images.Media.DATE_TAKEN))
             putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
-            if (bucketId != null) {
-                putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Images.Media.BUCKET_ID} = ?")
-                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(bucketId.toString()))
+            if (bucketIds.isNotEmpty()) {
+                val placeholders = bucketIds.joinToString(",") { "?" }
+                putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Images.Media.BUCKET_ID} IN ($placeholders)")
+                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, bucketIds.map { it.toString() }.toTypedArray())
             }
         }
         data class Row(val id: Long, val uri: Uri, val taken: Long, val modified: Long, val bucket: String?, val screenshot: Boolean)
@@ -145,7 +146,7 @@ class PhotoRepository(private val context: Context) {
         }
         emit(out.toList())
         // Forget deleted photos (only knowable after a whole-gallery scan), then save.
-        if (bucketId == null) {
+        if (bucketIds.isEmpty()) {
             val alive = rows.mapTo(HashSet()) { it.id }
             synchronized(locationCache) { locationCache.keys.retainAll(alive) }
         }

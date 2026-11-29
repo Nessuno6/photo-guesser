@@ -242,20 +242,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ----------------------------------------------------------------- photo pool
 
-    /** Chosen album the games pick from (null = whole gallery, smart pick). */
+    /** One chosen album in the photo pool (empty list = whole gallery, smart pick). */
     data class PhotoPool(val bucketId: Long, val name: String)
 
-    private val _pool = MutableStateFlow(
-        prefs.getLong("pool_bucket", -1L).takeIf { it != -1L }?.let { PhotoPool(it, prefs.getString("pool_name", null) ?: "Album") }
-    )
-    val pool: StateFlow<PhotoPool?> = _pool
+    private fun loadSavedPool(): List<PhotoPool> {
+        val raw = prefs.getString("pool_albums", null)
+        if (raw != null) {
+            return raw.lineSequence().mapNotNull { line ->
+                val i = line.indexOf('\t')
+                if (i <= 0) null else line.substring(0, i).toLongOrNull()?.let { PhotoPool(it, line.substring(i + 1)) }
+            }.toList()
+        }
+        // Migrate legacy single-album preference if present.
+        val legacyId = prefs.getLong("pool_bucket", -1L)
+        return if (legacyId != -1L) listOf(PhotoPool(legacyId, prefs.getString("pool_name", null) ?: "Album")) else emptyList()
+    }
+
+    private val _pool = MutableStateFlow(loadSavedPool())
+    val pool: StateFlow<List<PhotoPool>> = _pool
 
     suspend fun albums() = photos.albums()
 
-    /** Use only this album for future games (or null for the whole gallery). Forgets the current scan and proposal. */
-    fun setPool(pool: PhotoPool?) {
-        prefs.edit().apply { if (pool == null) remove("pool_bucket").remove("pool_name") else putLong("pool_bucket", pool.bucketId).putString("pool_name", pool.name) }.apply()
-        _pool.value = pool
+    /** Use only these albums for future games (empty = whole gallery). Forgets the current scan and proposal. */
+    fun setPool(selected: List<PhotoPool>) {
+        val clean = selected.distinctBy { it.bucketId }
+        prefs.edit().apply {
+            remove("pool_bucket").remove("pool_name")
+            if (clean.isEmpty()) remove("pool_albums")
+            else putString("pool_albums", clean.joinToString("\n") { "${it.bucketId}\t${it.name.replace('\t', ' ').replace('\n', ' ')}" })
+        }.apply()
+        _pool.value = clean
         galleryJob?.cancel()
         _gallery.value = GalleryState()
         proposalJob?.cancel()
@@ -277,7 +293,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         galleryJob?.takeIf { it.isActive && it != kotlinx.coroutines.currentCoroutineContext()[Job] }?.join()
         if (_gallery.value.loaded) return _gallery.value.photos
         _gallery.value = GalleryState(loading = true)
-        runCatching { photos.galleryPhotos(_pool.value?.bucketId).collect { list -> _gallery.update { it.copy(photos = list) } } }
+        val ids = _pool.value.mapTo(HashSet()) { it.bucketId }
+        runCatching { photos.galleryPhotos(ids).collect { list -> _gallery.update { it.copy(photos = list) } } }
         _gallery.update { it.copy(loading = false, loaded = true) }
         return _gallery.value.photos
     }
@@ -286,7 +303,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun locatedPool(all: List<LocalPhoto>) = all.filter { it.location != null && !it.screenshot }
 
     // A hand-picked pool is trusted: every photo with a location counts (no indoor/outdoor filter).
-    private suspend fun isPlace(p: LocalPhoto) = _pool.value != null || classifier.classify(p.key, p.uri, p.screenshot) == PlaceVerdict.Place
+    private suspend fun isPlace(p: LocalPhoto) = _pool.value.isNotEmpty() || classifier.classify(p.key, p.uri, p.screenshot) == PlaceVerdict.Place
     private suspend fun isPlaceOrMaybe(p: LocalPhoto) = classifier.classify(p.key, p.uri, p.screenshot) != PlaceVerdict.NotPlace
 
     /** Random-with-care pick: places first; "maybe" photos only fill gaps. */

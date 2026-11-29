@@ -92,7 +92,11 @@ fun PickPhotosScreen(vm: AppViewModel, hostName: String, maxPhotos: Int, already
                     item(span = { GridItemSpan(maxLineSpan) }) { PhotoPoolRow(vm, Modifier.padding(bottom = 10.dp)) }
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Text(
-                            (if (pool != null) "Picked at random from the album \"${pool!!.name}\", spread over different places. " else "Picked at random from your Samsung Gallery: photos of places, from different trips. ") +
+                            (when (pool.size) {
+                                0 -> "Picked at random from your Samsung Gallery: photos of places, from different trips. "
+                                1 -> "Picked at random from the album \"${pool[0].name}\", spread over different places. "
+                                else -> "Picked at random from ${pool.size} selected albums, spread over different places. "
+                            }) +
                                 "Don't want to share one? Tap ↻ to swap it (↶ undoes a swap).",
                             style = OneUi.type.body, color = OneUi.colors.onSurfaceVariant,
                             modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 10.dp),
