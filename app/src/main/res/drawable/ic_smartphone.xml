@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ONEUI-FALLBACK: smartphone (Material Symbols Rounded, wght 300, FILL 0) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="960" android:viewportHeight="960">
+    <group android:translateY="960">
+        <path android:fillColor="#FF000000" android:pathData="M277.69-60q-23.53 0-40.61-17.08T220-117.69v-724.62q0-23.53 17.08-40.61T277.69-900h404.62q23.53 0 40.61 17.08T740-842.31v724.62q0 23.53-17.08 40.61T682.31-60H277.69Zm-12.3-88.08v30.39q0 4.61 3.84 8.46 3.85 3.84 8.46 3.84h404.62q4.61 0 8.46-3.84 3.84-3.85 3.84-8.46v-30.39H265.39Zm0-45.38h429.22v-573.08H265.39v573.08Zm0-618.46h429.22v-30.39q0-4.61-3.84-8.46-3.85-3.84-8.46-3.84H277.69q-4.61 0-8.46 3.84-3.84 3.85-3.84 8.46v30.39Zm0 0v-42.69 42.69Zm0 663.84v42.69-42.69Z" />
+    </group>
+</vector>
