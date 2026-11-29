@@ -148,13 +148,14 @@ private fun HostLobby(host: HostController, s: HostState, deviceName: String, on
                                 Text(s.code, style = OneUi.type.displayBold.copy(letterSpacing = 6.sp), color = c.onSurface)
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    if (s.webUrl != null) "iPhone: scan with Camera (same Wi-Fi). Android: open Photo Guesser → Join → Scan QR."
+                                    if (s.webUrl != null) "Scan with any camera: iPhone opens Safari; Android opens the app (or GitHub Releases if not installed)."
                                     else "Scan with the phone camera, or open Photo Guesser → Join a party → Scan QR.",
                                     style = OneUi.type.body, color = c.onSurfaceVariant,
                                 )
                                 s.webUrl?.let { url ->
                                     Spacer(Modifier.height(4.dp))
                                     Text(url.substringBefore("?"), style = OneUi.type.caption, color = c.accent)
+                                    Text("iPhone / browser: $url&web=1", style = OneUi.type.caption, color = c.onSurfaceVariant)
                                 }
                             }
                         }

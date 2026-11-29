@@ -18,6 +18,10 @@ class LeaderboardKeyTest {
         assertEquals(7000L, marco.totalPoints)
         assertEquals(2, marco.games)
         assertEquals(2, marco.wins)
+        board.remove(marco)
+        val after = board.all()
+        assertEquals(1, after.size)
+        assertEquals("Anna", after.single().name)
         dir.deleteRecursively()
     }
 }

@@ -28,10 +28,11 @@ class Leaderboard(private val file: File) {
         json.decodeFromString(ListSerializer(LeaderboardEntry.serializer()), file.readText())
     }.getOrDefault(emptyList()).sortedWith(compareByDescending<LeaderboardEntry> { it.totalPoints }.thenByDescending { it.wins })
 
+    private fun key(id: String, name: String) = id.ifBlank { "name:" + name.lowercase() }
+
     /** Adds one finished game. */
     fun record(standings: List<Standing>) {
         if (standings.isEmpty()) return
-        fun key(id: String, name: String) = id.ifBlank { "name:" + name.lowercase() }
         val byKey = all().associateBy { key(it.id, it.name) }.toMutableMap()
         val winner = standings.maxBy { it.score }
         standings.forEach { s ->
@@ -46,7 +47,18 @@ class Leaderboard(private val file: File) {
                 bestGame = maxOf(old.bestGame, s.score),
             )
         }
-        runCatching { file.writeText(json.encodeToString(ListSerializer(LeaderboardEntry.serializer()), byKey.values.toList())) }
+        save(byKey.values.toList())
+    }
+
+    /** Removes one player from the all-time leaderboard. */
+    fun remove(entry: LeaderboardEntry) {
+        val target = key(entry.id, entry.name)
+        val remaining = all().filterNot { key(it.id, it.name) == target }
+        if (remaining.isEmpty()) clear() else save(remaining)
+    }
+
+    private fun save(entries: List<LeaderboardEntry>) {
+        runCatching { file.writeText(json.encodeToString(ListSerializer(LeaderboardEntry.serializer()), entries)) }
     }
 
     fun clear() { file.delete() }

@@ -78,6 +78,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _board = MutableStateFlow<List<LeaderboardEntry>>(emptyList())
     val board: StateFlow<List<LeaderboardEntry>> = _board
     fun refreshBoard() { _board.value = leaderboard.all() }
+    fun removeFromBoard(entry: LeaderboardEntry) { leaderboard.remove(entry); refreshBoard() }
     fun clearBoard() { leaderboard.clear(); refreshBoard() }
 
     // ----------------------------------------------------------------- GitHub auto-update

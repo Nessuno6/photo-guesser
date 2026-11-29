@@ -61,6 +61,16 @@
     <span id="connBadge" class="badge">Wi-Fi</span>
   </div>
 
+  <!-- 0. ANDROID APP HANDOFF (auto-opens app if installed, else redirects to GitHub Releases) -->
+  <section id="secAndroid" class="stack hidden">
+    <div class="oui-card pad stack" style="text-align:center">
+      <div style="font-size:20px;font-weight:700">Opening Photo Guesser…</div>
+      <div class="sub">If the app isn't installed, you'll be taken straight to the latest APK on GitHub.</div>
+      <a id="androidDownloadLink" class="oui-btn btn-primary" href="https://github.com/Nessuno6/photo-guesser/releases/latest" style="text-decoration:none">Download APK on GitHub</a>
+      <button id="androidWebBtn" class="oui-btn btn-tonal">Play in browser instead</button>
+    </div>
+  </section>
+
   <!-- 1. JOIN / PROFILE -->
   <section id="secJoin" class="stack">
     <div class="oui-card pad stack">
@@ -245,8 +255,26 @@
   let pendingAvatarBlob = null;
 
   const $ = id => document.getElementById(id);
-  const sections = ['secJoin','secPick','secWait','secGuess','secReveal','secDone','secOver'];
+  const sections = ['secAndroid','secJoin','secPick','secWait','secGuess','secReveal','secDone','secOver'];
   function show(id) { sections.forEach(s => $(s).classList.toggle('hidden', s !== id)); }
+
+  // Android camera QR scan: open the installed app via intent://, or fall back straight to GitHub Releases.
+  const RELEASE_URL = 'https://github.com/Nessuno6/photo-guesser/releases/latest';
+  const isAndroid = /Android/i.test(navigator.userAgent);
+  const partyCode = qs.get('code') || '';
+  if (isAndroid && qs.get('web') !== '1') {
+    show('secAndroid');
+    let fallbackTimer = null;
+    $('androidWebBtn').addEventListener('click', () => {
+      clearTimeout(fallbackTimer);
+      show('secJoin');
+    });
+    const intentUrl = `intent://join?code=${encodeURIComponent(partyCode)}#Intent;scheme=photoguesser;package=com.deang.photoguesser;S.browser_fallback_url=${encodeURIComponent(RELEASE_URL)};end`;
+    document.addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(fallbackTimer); });
+    window.location.href = intentUrl;
+    // Safety fallback for Android browsers that ignore intent:// without following S.browser_fallback_url.
+    fallbackTimer = setTimeout(() => { if (!document.hidden) window.location.href = RELEASE_URL; }, 1600);
+  }
   function toast(msg) {
     const t = $('toast'); t.textContent = msg; t.classList.add('show');
     clearTimeout(t._to); t._to = setTimeout(() => t.classList.remove('show'), 2600);
