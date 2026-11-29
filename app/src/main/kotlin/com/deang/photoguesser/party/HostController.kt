@@ -25,6 +25,7 @@ import com.deang.photoguesser.model.Standing
 import com.deang.photoguesser.model.UploadDone
 import com.deang.photoguesser.model.Variety
 import com.deang.photoguesser.model.Welcome
+import com.deang.photoguesser.photos.PlaceClassifier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -65,6 +66,8 @@ data class HostState(
     val hostName: String = "",
     /** 4-digit party code (in the QR and in the advertised name, e.g. "Host · 4821"). */
     val code: String = "",
+    /** Local Wi-Fi URL for iPhone / browser players (e.g. "http://192.168.1.20:8080/?code=4821"), null if offline. */
+    val webUrl: String? = null,
     val partyDir: File? = null,
     val players: List<HostPlayer> = emptyList(),
     val photos: List<PartyPhoto> = emptyList(),
@@ -111,10 +114,26 @@ class HostController(
     private val storage: PartyStorage,
     private val leaderboard: Leaderboard,
     private val flavorStore: FlavorStore,
+    private val classifier: PlaceClassifier,
     private val scope: CoroutineScope,
 ) {
     private val _state = MutableStateFlow(HostState())
     val state: StateFlow<HostState> = _state
+
+    /** Outbound messages for the host device itself when playing in "Host & Play" mode. */
+    private val _localMessages = kotlinx.coroutines.flow.MutableSharedFlow<com.deang.photoguesser.model.Msg>(extraBufferCapacity = 64)
+    val localMessages: kotlinx.coroutines.flow.SharedFlow<com.deang.photoguesser.model.Msg> = _localMessages
+
+    private val webServer = WebPartyServer(
+        context = context,
+        classifier = classifier,
+        scope = scope,
+        hostInfo = { val s = _state.value; Triple(s.hostName, s.code, s.maxPhotos) },
+        resolvePhoto = { id -> _state.value.photos.firstOrNull { it.id == id }?.file },
+        resolveAvatar = { name -> _state.value.players.firstOrNull { it.name == name }?.avatar },
+        onConfirmPhotos = { ep, photos -> scope.launch { commitWebPhotos(ep, photos) } },
+        onAvatar = { ep, jpeg -> scope.launch { saveWebAvatar(ep, jpeg) } },
+    )
 
     private val pendingMeta = HashMap<Long, Pair<String, PhotoMeta>>() // payloadId → (owner, meta)
     private val pendingFiles = HashMap<Long, File>()                    // payloadId → received file
@@ -123,6 +142,7 @@ class HostController(
     private var scaleKm = 50.0
     private var timerJob: Job? = null
     private var eventsJob: Job? = null
+    private var webEventsJob: Job? = null
     private var roundStartedAt = 0L
     private val guessMillis = HashMap<String, Long>()
 
@@ -144,7 +164,13 @@ class HostController(
         val hostName = PartyQr.advertisedName(baseName, code)
         _state.value = HostState(hostName = hostName, code = code, partyDir = storage.newPartyDir(), flavor = flavorStore.load())
         eventsJob?.cancel()
+        webEventsJob?.cancel()
         eventsJob = scope.launch { link.events.collect(::onEvent) }
+        webEventsJob = scope.launch { webServer.events.collect(::onEvent) }
+        scope.launch(Dispatchers.IO) {
+            val url = runCatching { webServer.start(code) }.getOrNull()
+            _state.update { it.copy(webUrl = url) }
+        }
         scope.launch {
             runCatching { link.startHosting(hostName) }
                 .onSuccess { _state.update { it.copy(advertising = true, error = null) } }
@@ -154,9 +180,10 @@ class HostController(
 
     /** Ends the party and deletes every photo (and avatar) received from the players. */
     fun stop() {
-        timerJob?.cancel(); eventsJob?.cancel()
+        timerJob?.cancel(); eventsJob?.cancel(); webEventsJob?.cancel()
         resetSelfPaced()
         link.stopAll()
+        webServer.stop()
         val dir = _state.value.partyDir
         _state.value = HostState()
         scope.launch(Dispatchers.IO) {
@@ -166,12 +193,85 @@ class HostController(
         }
     }
 
+    private fun sendMsg(to: Collection<String>, msg: com.deang.photoguesser.model.Msg) {
+        val local = to.any { it == LOCAL_ENDPOINT }
+        val (web, nearby) = to.filterNot { it == LOCAL_ENDPOINT }.partition { WebPartyServer.isWebEndpoint(it) }
+        if (local) _localMessages.tryEmit(msg)
+        if (nearby.isNotEmpty()) link.send(nearby, msg)
+        if (web.isNotEmpty()) webServer.send(web, msg)
+    }
+
+    /** Joins this hosting device itself as a player ("Host & Play" mode, no tablet required). */
+    fun joinLocal(playerId: String, name: String, avatar: File?) {
+        scope.launch {
+            onEvent(LinkEvent.Connected(LOCAL_ENDPOINT, name))
+            onEvent(LinkEvent.Message(LOCAL_ENDPOINT, Hello(playerId, name)))
+            if (avatar != null && avatar.exists()) updateLocalAvatar(avatar)
+        }
+    }
+
+    /** Delivers a protocol message from the local player directly into this HostController. */
+    fun sendLocal(msg: com.deang.photoguesser.model.Msg) {
+        scope.launch { onEvent(LinkEvent.Message(LOCAL_ENDPOINT, msg)) }
+    }
+
+    /** Commits the local player's encoded photos into the party folder and marks them ready. */
+    fun commitLocalPhotos(encoded: List<Triple<String, File, Pair<GeoPoint, Long>>>) {
+        scope.launch {
+            val owner = nameOf(LOCAL_ENDPOINT) ?: return@launch
+            val partyDir = _state.value.partyDir ?: return@launch
+            val maxPhotos = _state.value.maxPhotos
+            val dir = storage.playerDir(partyDir, owner)
+            val saved = withContext(Dispatchers.IO) {
+                encoded.take(maxPhotos).map { (id, src, meta) ->
+                    val dest = File(dir, "$id.jpg")
+                    src.copyTo(dest, overwrite = true)
+                    src.delete()
+                    PartyPhoto(id, owner, dest, meta.first, meta.second)
+                }
+            }
+            _state.update { st ->
+                val keep = st.photos.filterNot { it.owner == owner }
+                st.copy(
+                    photos = keep + saved,
+                    players = st.players.map { if (it.endpointId == LOCAL_ENDPOINT) it.copy(ready = true) else it },
+                )
+            }
+            broadcastLobby()
+        }
+    }
+
+    /** Updates the local player's avatar on the host and shares it with all connected players. */
+    fun updateLocalAvatar(file: File?) {
+        scope.launch {
+            val partyDir = _state.value.partyDir ?: return@launch
+            val dest = if (file != null && file.exists()) {
+                withContext(Dispatchers.IO) {
+                    val dir = File(partyDir, ".avatars").apply { mkdirs() }
+                    File(dir, "local-${System.currentTimeMillis()}.jpg").also { file.copyTo(it, overwrite = true) }
+                }
+            } else null
+            _state.update { s -> s.copy(players = s.players.map { if (it.endpointId == LOCAL_ENDPOINT) it.copy(avatar = dest) else it }) }
+            _state.value.players.firstOrNull { it.endpointId == LOCAL_ENDPOINT }?.let { shareAvatar(it, connectedIds()) }
+        }
+    }
+
+    fun resolvePhotoFile(photoId: String): File? = _state.value.photos.firstOrNull { it.id == photoId }?.file
+
+    companion object {
+        const val LOCAL_ENDPOINT = "local:host"
+        const val LOCAL_PAYLOAD_ID = -2L
+    }
+
     fun setRoundSeconds(s: Int) { _state.update { it.copy(roundSeconds = s) }; broadcastLobby() }
     fun setMaxPhotos(n: Int) { _state.update { it.copy(maxPhotos = n) }; broadcastLobby() }
 
     fun removePlayer(name: String) {
         val p = _state.value.players.firstOrNull { it.name == name } ?: return
-        p.endpointId?.let { link.disconnect(it) }
+        p.endpointId?.let {
+            if (it == LOCAL_ENDPOINT) return@let
+            if (WebPartyServer.isWebEndpoint(it)) webServer.disconnect(it) else link.disconnect(it)
+        }
         _state.value.photos.filter { it.owner == name }.forEach { it.file.delete() }
         _state.update { s -> s.copy(players = s.players - p, photos = s.photos.filterNot { it.owner == name }) }
         broadcastLobby()
@@ -238,13 +338,55 @@ class HostController(
         _state.value.players.firstOrNull { it.endpointId == endpointId }?.let { shareAvatar(it, connectedIds()) }
     }
 
+    /** Saves approved photos from a web / Apple Shortcut player into the party folder and marks them ready. */
+    private suspend fun commitWebPhotos(endpointId: String, approved: List<WebApprovedPhoto>) {
+        val owner = nameOf(endpointId) ?: return
+        val partyDir = _state.value.partyDir ?: return
+        val maxPhotos = _state.value.maxPhotos
+        val dir = storage.playerDir(partyDir, owner)
+        val saved = withContext(Dispatchers.IO) {
+            approved.take(maxPhotos).map { p ->
+                val dest = File(dir, "${p.id}.jpg")
+                dest.writeBytes(p.jpeg)
+                PartyPhoto(p.id, owner, dest, p.location, p.takenAt)
+            }
+        }
+        _state.update { st ->
+            val keep = st.photos.filterNot { it.owner == owner }
+            st.copy(
+                photos = keep + saved,
+                players = st.players.map { if (it.endpointId == endpointId) it.copy(ready = true) else it },
+            )
+        }
+        broadcastLobby()
+    }
+
+    /** Saves a selfie uploaded from a web player and shares it with everyone. */
+    private suspend fun saveWebAvatar(endpointId: String, jpeg: ByteArray) {
+        val partyDir = _state.value.partyDir ?: return
+        val dest = withContext(Dispatchers.IO) {
+            val dir = File(partyDir, ".avatars").apply { mkdirs() }
+            File(dir, "web-${endpointId.hashCode().toUInt()}-${System.currentTimeMillis()}.jpg").apply { writeBytes(jpeg) }
+        }
+        _state.update { s -> s.copy(players = s.players.map { if (it.endpointId == endpointId) it.copy(avatar = dest) else it }) }
+        _state.value.players.firstOrNull { it.endpointId == endpointId }?.let { shareAvatar(it, connectedIds()) }
+    }
+
     /** Sends [p]'s selfie to the given phones so they can show it on maps and scoreboards. */
     private fun shareAvatar(p: HostPlayer, to: List<String>) {
         val file = p.avatar?.takeIf { it.exists() } ?: return
         if (to.isEmpty()) return
-        val prepared = link.prepareFile(file)
-        link.send(to, PlayerAvatar(p.name, prepared.payloadId))
-        prepared.send(to)
+        val local = to.any { it == LOCAL_ENDPOINT }
+        val (web, nearby) = to.filterNot { it == LOCAL_ENDPOINT }.partition { WebPartyServer.isWebEndpoint(it) }
+        if (local) _localMessages.tryEmit(PlayerAvatar(p.name, LOCAL_PAYLOAD_ID))
+        if (nearby.isNotEmpty()) {
+            val prepared = link.prepareFile(file)
+            link.send(nearby, PlayerAvatar(p.name, prepared.payloadId))
+            prepared.send(nearby)
+        }
+        if (web.isNotEmpty()) {
+            webServer.send(web, PlayerAvatar(p.name, 0L))
+        }
     }
 
     private fun onPlayerConnected(endpointId: String, requested: String) {
@@ -257,7 +399,7 @@ class HostController(
             st.copy(players = if (away != null) st.players.map { if (it === away) it.copy(endpointId = endpointId) else it }
             else st.players + HostPlayer(name, endpointId))
         }
-        link.send(listOf(endpointId), Welcome(name, s.hostName, s.maxPhotos))
+        sendMsg(listOf(endpointId), Welcome(name, s.hostName, s.maxPhotos))
         broadcastLobby()
         // Catch the newcomer up on everyone's selfies.
         _state.value.players.filter { it.endpointId != endpointId }.forEach { shareAvatar(it, listOf(endpointId)) }
@@ -303,7 +445,7 @@ class HostController(
                 photos = st.photos.map { if (it.owner == p.name) it.copy(owner = name) else it },
             )
         }
-        link.send(listOf(endpointId), Welcome(name, s.hostName, s.maxPhotos))
+        sendMsg(listOf(endpointId), Welcome(name, s.hostName, s.maxPhotos))
         broadcastLobby()
         // Phones key selfies by name: resend under the new name.
         _state.value.players.firstOrNull { it.endpointId == endpointId }?.let { shareAvatar(it, connectedIds()) }
@@ -341,7 +483,7 @@ class HostController(
 
     private fun broadcastLobby() {
         val s = _state.value
-        link.send(connectedIds(), Lobby(
+        sendMsg(connectedIds(), Lobby(
             s.hostName,
             s.players.map { PlayerInfo(it.name, s.photosOf(it.name), it.ready, it.connected, it.score) },
             s.photos.size, s.maxPhotos,
@@ -383,9 +525,19 @@ class HostController(
 
     private fun sendRound(to: List<String>, s: HostState) {
         val photo = s.current ?: return
-        val file = link.prepareFile(photo.file)
-        link.send(to, RoundStart(s.round, s.total, photo.id, photo.owner, file.payloadId, s.secondsLeft, s.ownerCanGuess))
-        file.send(to)
+        val local = to.any { it == LOCAL_ENDPOINT }
+        val (web, nearby) = to.filterNot { it == LOCAL_ENDPOINT }.partition { WebPartyServer.isWebEndpoint(it) }
+        if (local) {
+            _localMessages.tryEmit(RoundStart(s.round, s.total, photo.id, photo.owner, LOCAL_PAYLOAD_ID, s.secondsLeft, s.ownerCanGuess))
+        }
+        if (nearby.isNotEmpty()) {
+            val file = link.prepareFile(photo.file)
+            link.send(nearby, RoundStart(s.round, s.total, photo.id, photo.owner, file.payloadId, s.secondsLeft, s.ownerCanGuess))
+            file.send(nearby)
+        }
+        if (web.isNotEmpty()) {
+            webServer.send(web, RoundStart(s.round, s.total, photo.id, photo.owner, 0L, s.secondsLeft, s.ownerCanGuess))
+        }
     }
 
     private fun eligibleGuessers(s: HostState) =
@@ -399,7 +551,7 @@ class HostController(
         if (name == s.current?.owner && !s.ownerCanGuess) return
         guessMillis[name] = System.currentTimeMillis() - roundStartedAt
         _state.update { it.copy(guesses = it.guesses + (name to GeoPoint(g.lat, g.lng))) }
-        link.send(connectedIds(), GuessProgress(s.round, _state.value.guesses.keys.toList()))
+        sendMsg(connectedIds(), GuessProgress(s.round, _state.value.guesses.keys.toList()))
         checkGuesses()
     }
 
@@ -455,7 +607,7 @@ class HostController(
             roast = target?.let { s.flavor.roastFor(it, s.round * 31 + results.size) }, roastTarget = target,
             quote = s.flavor.quote(s.round * 17))
         _state.update { it.copy(phase = HostPhase.Reveal, players = players, reveal = reveal) }
-        link.send(connectedIds(), reveal)
+        sendMsg(connectedIds(), reveal)
     }
 
     fun finish() {
@@ -471,7 +623,7 @@ class HostController(
         val target = standings.takeIf { it.size >= 2 }?.last()?.name
         val roast = target?.let { _state.value.flavor.roastFor(it, standings.size * 7 + standings.sumOf { s -> s.score }) }
         _state.update { it.copy(finalRoast = roast) }
-        link.send(connectedIds(), GameOver(standings, roast, target, _state.value.flavor.quote(standings.size * 5)))
+        sendMsg(connectedIds(), GameOver(standings, roast, target, _state.value.flavor.quote(standings.size * 5)))
     }
 
     fun backToLobby() {
@@ -517,6 +669,7 @@ class HostController(
     }
 
     private fun startPrefetch(endpointId: String, photos: List<PartyPhoto>) {
+        if (endpointId == LOCAL_ENDPOINT || WebPartyServer.isWebEndpoint(endpointId)) return // local & web clients don't need Nearby prefetch
         prefetchQueues[endpointId] = ArrayDeque(photos.filter { "$endpointId|${it.id}" !in prefetched })
         pumpPrefetch(endpointId)
     }
@@ -552,16 +705,22 @@ class HostController(
         val endpoint = s.players.firstOrNull { it.name == name }?.endpointId ?: return
         if (i >= queue.size) return
         val photo = queue[i]
-        val key = "$endpoint|${photo.id}"
-        val inFlight = prefetchInFlight[endpoint]?.second == photo.id
-        if (key in prefetched || inFlight) {
-            // Already on the phone (or arriving right now): payloadId -1 = use the prefetched copy.
-            link.send(listOf(endpoint), RoundStart(i + 1, queue.size, photo.id, photo.owner, -1L, s.roundSeconds, s.ownerCanGuess, selfPaced = true))
+        if (endpoint == LOCAL_ENDPOINT) {
+            _localMessages.tryEmit(RoundStart(i + 1, queue.size, photo.id, photo.owner, LOCAL_PAYLOAD_ID, s.roundSeconds, s.ownerCanGuess, selfPaced = true))
+        } else if (WebPartyServer.isWebEndpoint(endpoint)) {
+            webServer.send(listOf(endpoint), RoundStart(i + 1, queue.size, photo.id, photo.owner, 0L, s.roundSeconds, s.ownerCanGuess, selfPaced = true))
         } else {
-            prefetchQueues[endpoint]?.removeAll { it.id == photo.id }
-            val file = link.prepareFile(photo.file)
-            link.send(listOf(endpoint), RoundStart(i + 1, queue.size, photo.id, photo.owner, file.payloadId, s.roundSeconds, s.ownerCanGuess, selfPaced = true))
-            file.send(listOf(endpoint))
+            val key = "$endpoint|${photo.id}"
+            val inFlight = prefetchInFlight[endpoint]?.second == photo.id
+            if (key in prefetched || inFlight) {
+                // Already on the phone (or arriving right now): payloadId -1 = use the prefetched copy.
+                link.send(listOf(endpoint), RoundStart(i + 1, queue.size, photo.id, photo.owner, -1L, s.roundSeconds, s.ownerCanGuess, selfPaced = true))
+            } else {
+                prefetchQueues[endpoint]?.removeAll { it.id == photo.id }
+                val file = link.prepareFile(photo.file)
+                link.send(listOf(endpoint), RoundStart(i + 1, queue.size, photo.id, photo.owner, file.payloadId, s.roundSeconds, s.ownerCanGuess, selfPaced = true))
+                file.send(listOf(endpoint))
+            }
         }
         sentAt[name] = System.currentTimeMillis()
         playerTimers[name]?.cancel()
@@ -585,7 +744,7 @@ class HostController(
         _state.update { st -> st.copy(players = st.players.map { if (it.name == name) it.copy(score = it.score + result.points) else it }) }
         val score = _state.value.players.firstOrNull { it.name == name }?.score ?: 0
         s.players.firstOrNull { it.name == name }?.endpointId?.let { ep ->
-            link.send(listOf(ep), MyResult(round, queue.size, photo.location, result, score))
+            sendMsg(listOf(ep), MyResult(round, queue.size, photo.location, result, score))
         }
         if (isDone(photo)) complete(photo)
         sendNextTo(name)
@@ -593,10 +752,11 @@ class HostController(
         checkEnd()
     }
 
-    /** Every player who has this photo in their list has guessed it (or ran out of time). */
+    /** Every connected player who has this photo in their list has guessed it (or ran out of time). */
     private fun isDone(photo: PartyPhoto): Boolean {
         val done = photoResults[photo.id]?.keys.orEmpty()
-        return queues.filterValues { q -> q.any { it.id == photo.id } }.keys.all { it in done }
+        val connected = _state.value.players.filter { it.connected }.mapTo(HashSet()) { it.name }
+        return queues.filterKeys { it in connected }.filterValues { q -> q.any { it.id == photo.id } }.keys.all { it in done }
     }
 
     private fun complete(photo: PartyPhoto) {
@@ -612,7 +772,7 @@ class HostController(
             PlayerProgress(name, done, q.size, s.players.firstOrNull { it.name == name }?.score ?: 0, done >= q.size)
         }.sortedByDescending { it.score }
         _state.update { it.copy(live = it.live.copy(progress = progress)) }
-        link.send(connectedIds(), AsyncProgress(progress, s.endEarlyPercent))
+        sendMsg(connectedIds(), AsyncProgress(progress, s.endEarlyPercent))
     }
 
     /** Ends when every connected player finished, or (optional rule) once that share of players finished. */

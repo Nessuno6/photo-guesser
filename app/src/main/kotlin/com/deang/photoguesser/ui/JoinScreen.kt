@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -48,22 +49,33 @@ import com.deang.photoguesser.party.PlayerState
 @Composable
 fun JoinScreen(vm: AppViewModel) {
     val s by vm.player.state.collectAsState()
+    val hostAndPlay by vm.hostAndPlay.collectAsState()
     val back = { vm.back(); Unit }
     if (s.requestedName.isEmpty()) { NameStep(vm, back); return }
-    when (s.phase) {
-        PlayerPhase.Searching, PlayerPhase.Connecting -> FindHostStep(vm, s, back)
-        PlayerPhase.Picking -> PickPhotosScreen(
-            vm, s.hostName.ifBlank { "the tablet" }, s.maxPhotos,
-            alreadySent = s.lobby?.players?.firstOrNull { it.name == s.myName }?.photos ?: 0,
-            onBack = back,
-        )
-        PlayerPhase.Sending -> CenteredMessage("Sending photos to ${s.hostName}…  ${s.sent}/${s.toSend}", loading = true, onBack = back)
-        PlayerPhase.Waiting -> LobbyStep(vm, s, back)
-        PlayerPhase.Guessing, PlayerPhase.Reveal -> PlayerRound(vm, s, back)
-        PlayerPhase.Done -> DoneStep(s, back)
-        PlayerPhase.Over -> PlayerOver(s, vm.profile.collectAsState().value.second, back)
-        PlayerPhase.Disconnected -> CenteredMessage("Lost the connection to ${s.hostName}.", onBack = back) {
-            PrimaryButton("Search again", leading = R.drawable.ic_refresh) { vm.joinParty(s.requestedName) } // ONEUI-FALLBACK: refresh
+    Box(Modifier.fillMaxSize()) {
+        when (s.phase) {
+            PlayerPhase.Searching, PlayerPhase.Connecting -> FindHostStep(vm, s, back)
+            PlayerPhase.Picking -> PickPhotosScreen(
+                vm, s.hostName.ifBlank { "the tablet" }, s.maxPhotos,
+                alreadySent = s.lobby?.players?.firstOrNull { it.name == s.myName }?.photos ?: 0,
+                onBack = back,
+            )
+            PlayerPhase.Sending -> CenteredMessage("Sending photos to ${s.hostName}…  ${s.sent}/${s.toSend}", loading = true, onBack = back)
+            PlayerPhase.Waiting -> LobbyStep(vm, s, back)
+            PlayerPhase.Guessing, PlayerPhase.Reveal -> PlayerRound(vm, s, back)
+            PlayerPhase.Done -> DoneStep(s, back)
+            PlayerPhase.Over -> PlayerOver(s, vm.profile.collectAsState().value.second, back)
+            PlayerPhase.Disconnected -> CenteredMessage("Lost the connection to ${s.hostName}.", onBack = back) {
+                PrimaryButton("Search again", leading = R.drawable.ic_refresh) { vm.joinParty(s.requestedName) } // ONEUI-FALLBACK: refresh
+            }
+        }
+        if (hostAndPlay) {
+            HostPlayTogglePill(
+                label = "Host",
+                iconId = R.drawable.ic_wifi_tethering, // ONEUI-FALLBACK: wifi_tethering
+                modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = OneUiDimens.TopPillTopOffset, end = OneUiDimens.TopPillEndMargin),
+                onClick = { vm.go(com.deang.photoguesser.Screen.Host) },
+            )
         }
     }
 }

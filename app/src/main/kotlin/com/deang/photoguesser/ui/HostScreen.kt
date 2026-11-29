@@ -54,7 +54,9 @@ import com.deang.photoguesser.oneui.OneUiChip
 import com.deang.photoguesser.oneui.OneUiDimens
 import com.deang.photoguesser.oneui.OneUiSectionLabel
 import com.deang.photoguesser.oneui.OneUiShapes
+import com.deang.photoguesser.oneui.RecoilKind
 import com.deang.photoguesser.oneui.oneUiGlass
+import com.deang.photoguesser.oneui.recoilClickable
 import com.deang.photoguesser.party.HostController
 import com.deang.photoguesser.party.HostPhase
 import com.deang.photoguesser.party.HostState
@@ -64,13 +66,49 @@ import dev.chrisbanes.haze.hazeSource
 @Composable
 fun HostScreen(vm: AppViewModel) {
     val s by vm.host.state.collectAsState()
+    val hostAndPlay by vm.hostAndPlay.collectAsState()
     val back = { vm.back(); Unit }
-    when (s.phase) {
-        HostPhase.Lobby -> HostLobby(vm.host, s, vm.hostName, back)
-        HostPhase.Guessing -> HostGuessing(vm.host, s)
-        HostPhase.Reveal -> HostReveal(vm.host, s)
-        HostPhase.Live -> HostLive(vm.host, s)
-        HostPhase.Over -> HostOver(vm.host, s, back)
+    // In Host & Play mode, automatically jump into the player screen when the game begins.
+    LaunchedEffect(hostAndPlay, s.phase) {
+        if (hostAndPlay && (s.phase == HostPhase.Guessing || s.phase == HostPhase.Live)) {
+            vm.go(com.deang.photoguesser.Screen.Join)
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        when (s.phase) {
+            HostPhase.Lobby -> HostLobby(vm.host, s, vm.hostName, back)
+            HostPhase.Guessing -> HostGuessing(vm.host, s)
+            HostPhase.Reveal -> HostReveal(vm.host, s)
+            HostPhase.Live -> HostLive(vm.host, s)
+            HostPhase.Over -> HostOver(vm.host, s, back)
+        }
+        if (hostAndPlay) {
+            HostPlayTogglePill(
+                label = "Play",
+                iconId = R.drawable.ic_play_arrow, // ONEUI-FALLBACK: play_arrow
+                modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = OneUiDimens.TopPillTopOffset, end = OneUiDimens.TopPillEndMargin),
+                onClick = { vm.go(com.deang.photoguesser.Screen.Join) },
+            )
+        }
+    }
+}
+
+/** One UI 9 top-end floating capsule pill (48dp tall) to switch between Host controls and Player view. */
+@Composable
+fun HostPlayTogglePill(label: String, @androidx.annotation.DrawableRes iconId: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val c = OneUi.colors
+    Row(
+        modifier
+            .height(OneUiDimens.TopPillHeight)
+            .clip(OneUiShapes.Capsule)
+            .background(c.accent)
+            .recoilClickable(RecoilKind.Button, OneUiShapes.Capsule, onClick = onClick)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon(iconId), null, tint = Color.White, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label, style = OneUi.type.button, color = Color.White)
     }
 }
 
@@ -97,9 +135,10 @@ private fun HostLobby(host: HostController, s: HostState, deviceName: String, on
                         }
                         if (!s.advertising && s.error == null) OneUiSpinner(Modifier.size(20.dp))
                     }
-                    // Join by QR: phone camera or the app's "Scan QR" button.
+                    // Unified QR: iPhone camera opens Safari on local Wi-Fi; Android in-app scanner reads ?code=.
                     if (s.code.isNotEmpty()) {
-                        val qr = remember(s.code) { com.deang.photoguesser.party.PartyQr.bitmap(com.deang.photoguesser.party.PartyQr.link(s.code), 720).asImageBitmap() }
+                        val qrPayload = s.webUrl ?: com.deang.photoguesser.party.PartyQr.link(s.code)
+                        val qr = remember(qrPayload) { com.deang.photoguesser.party.PartyQr.bitmap(qrPayload, 720).asImageBitmap() }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             androidx.compose.foundation.Image(qr, "QR code to join party ${s.code}",
                                 modifier = Modifier.size(if (isWide()) 220.dp else 168.dp).clip(OneUiShapes.TileSmall))
@@ -108,7 +147,15 @@ private fun HostLobby(host: HostController, s: HostState, deviceName: String, on
                                 Text("Party code", style = OneUi.type.sectionLabel, color = c.onSurfaceVariant)
                                 Text(s.code, style = OneUi.type.displayBold.copy(letterSpacing = 6.sp), color = c.onSurface)
                                 Spacer(Modifier.height(6.dp))
-                                Text("Scan with the phone camera, or open Photo Guesser → Join a party → Scan QR.", style = OneUi.type.body, color = c.onSurfaceVariant)
+                                Text(
+                                    if (s.webUrl != null) "iPhone: scan with Camera (same Wi-Fi). Android: open Photo Guesser → Join → Scan QR."
+                                    else "Scan with the phone camera, or open Photo Guesser → Join a party → Scan QR.",
+                                    style = OneUi.type.body, color = c.onSurfaceVariant,
+                                )
+                                s.webUrl?.let { url ->
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(url.substringBefore("?"), style = OneUi.type.caption, color = c.accent)
+                                }
                             }
                         }
                     }

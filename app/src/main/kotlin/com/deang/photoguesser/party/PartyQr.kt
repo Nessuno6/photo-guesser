@@ -19,13 +19,17 @@ object PartyQr {
 
     fun link(code: String) = "$SCHEME://$HOST?code=$code"
 
-    /** Party code from a scanned/opened link, or null if it isn't one of ours. */
+    /** Unified QR URL for Wi-Fi parties: iPhone camera opens Safari; Android in-app scanner reads ?code=. */
+    fun webLink(hostIp: String, port: Int, code: String) = "http://$hostIp:$port/?code=$code"
+
+    /** Party code from a scanned/opened link (photoguesser://, http(s)://…/?code=4821, or bare 4 digits). */
     fun parse(text: String?): String? {
         if (text.isNullOrBlank()) return null
         val t = text.trim()
         if (Regex("\\d{4}").matches(t)) return t
         val uri = runCatching { Uri.parse(t) }.getOrNull() ?: return null
-        if (uri.scheme != SCHEME || uri.host != HOST) return null
+        val validOrigin = (uri.scheme == SCHEME && uri.host == HOST) || uri.scheme == "http" || uri.scheme == "https"
+        if (!validOrigin) return null
         return uri.getQueryParameter("code")?.takeIf { Regex("\\d{4}").matches(it) }
     }
 

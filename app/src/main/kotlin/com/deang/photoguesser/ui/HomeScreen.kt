@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +44,7 @@ import com.deang.photoguesser.oneui.OneUiHeroScaffold
 import com.deang.photoguesser.oneui.OneUiListRow
 import com.deang.photoguesser.oneui.OneUiSectionLabel
 import com.deang.photoguesser.oneui.OneUiTopEdgeVeil
+import com.deang.photoguesser.update.UpdateState
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import java.text.DateFormat
@@ -54,6 +57,7 @@ fun HomeScreen(vm: AppViewModel) {
 
     val actions = HomeActions(
         onHost = { nearbyGate { vm.hostParty() } },
+        onHostAndPlay = { nearbyGate { mediaGate { vm.hostAndPlayParty() } } },
         onJoin = { vm.go(Screen.Join) },
         onSolo = { mediaGate { vm.startSolo() } },
         onLeaderboard = { vm.refreshBoard(); vm.go(Screen.Leaderboard) },
@@ -105,9 +109,16 @@ fun HomeScreen(vm: AppViewModel) {
     }
 }
 
-private class HomeActions(val onHost: () -> Unit, val onJoin: () -> Unit, val onSolo: () -> Unit, val onLeaderboard: () -> Unit)
+private class HomeActions(
+    val onHost: () -> Unit,
+    val onHostAndPlay: () -> Unit,
+    val onJoin: () -> Unit,
+    val onSolo: () -> Unit,
+    val onLeaderboard: () -> Unit,
+)
 
 private fun LazyListScope.homeItems(vm: AppViewModel, a: HomeActions) {
+    item("update-banner") { UpdateBanner(vm) }
     item("profile") { Column { OneUiSectionLabel("You"); ProfileRow(vm); Spacer(Modifier.height(8.dp)); PhotoPoolRow(vm) } }
     item("party-label") { OneUiSectionLabel("Party mode") }
     item("party") {
@@ -118,6 +129,13 @@ private fun LazyListScope.homeItems(vm: AppViewModel, a: HomeActions) {
                 leadingIcon = painterResource(R.drawable.ic_tablet), // One UI icon: list_ic_tablet
                 leadingCircleColor = OneUi.colors.accent,
                 onClick = a.onHost,
+            )
+            OneUiListRow(
+                title = "Host & play",
+                summary = "No tablet? Host the party on this phone and play too. Others join via QR or Wi-Fi.",
+                leadingIcon = painterResource(R.drawable.ic_group), // ONEUI-FALLBACK: group
+                leadingCircleColor = OneUi.colors.accent,
+                onClick = a.onHostAndPlay,
             )
             OneUiListRow(
                 title = "Join a party",
@@ -149,5 +167,85 @@ private fun LazyListScope.homeItems(vm: AppViewModel, a: HomeActions) {
             )
         }
     }
+    item("updates-label") { OneUiSectionLabel("Updates") }
+    item("updates") { UpdateSettingsCard(vm) }
     item("spacer") { Spacer(Modifier.height(24.dp).background(OneUi.colors.background)) }
+}
+
+@Composable
+private fun UpdateBanner(vm: AppViewModel) {
+    val state by vm.updateState.collectAsState()
+    val c = OneUi.colors
+    when (val s = state) {
+        is UpdateState.Available, is UpdateState.Downloading, is UpdateState.ReadyToInstall -> {
+            val rel = when (s) {
+                is UpdateState.Available -> s.release
+                is UpdateState.Downloading -> s.release
+                is UpdateState.ReadyToInstall -> s.release
+            }
+            Column(
+                Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(OneUiShapes.Card).background(c.surface).padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Update available · v${rel.version}", style = OneUi.type.sectionHeader, color = c.onSurface)
+                if (rel.notes.isNotBlank()) {
+                    Text(rel.notes.lineSequence().take(3).joinToString("\n"), style = OneUi.type.body, color = c.onSurfaceVariant)
+                }
+                if (s is UpdateState.Downloading) {
+                    LinearProgressIndicator(
+                        progress = { s.progress },
+                        modifier = Modifier.fillMaxWidth().clip(OneUiShapes.Capsule),
+                        color = c.accent,
+                        trackColor = c.surfaceContainer,
+                    )
+                    Text("Downloading… ${(s.progress * 100).toInt()}%", style = OneUi.type.caption, color = c.onSurfaceVariant)
+                } else {
+                    PrimaryButton(
+                        text = if (s is UpdateState.ReadyToInstall) "Install v${rel.version}" else "Download & install",
+                        leading = R.drawable.ic_cloud, // ONEUI-FALLBACK: cloud
+                        onClick = { vm.installUpdate() },
+                    )
+                }
+            }
+        }
+        else -> Unit
+    }
+}
+
+@Composable
+private fun UpdateSettingsCard(vm: AppViewModel) {
+    val auto by vm.autoUpdate.collectAsState()
+    val state by vm.updateState.collectAsState()
+    val summary = when (val s = state) {
+        UpdateState.Idle -> "Current version: v${vm.appVersion}"
+        UpdateState.Checking -> "Checking GitHub Releases…"
+        UpdateState.UpToDate -> "You're up to date (v${vm.appVersion})"
+        is UpdateState.Available -> "v${s.release.version} is available — tap to update"
+        is UpdateState.Downloading -> "Downloading v${s.release.version} (${(s.progress * 100).toInt()}%)"
+        is UpdateState.ReadyToInstall -> "v${s.release.version} downloaded — tap to install"
+        is UpdateState.Error -> "Check failed: ${s.message}"
+    }
+    OneUiCardGroup {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            SwitchRow(
+                title = "Auto-update from GitHub",
+                summary = "Check GitHub Releases automatically when the app opens.",
+                checked = auto,
+                onChange = vm::setAutoUpdate,
+            )
+        }
+        OneUiListRow(
+            title = "Check for updates",
+            summary = summary,
+            leadingIcon = painterResource(R.drawable.ic_cloud), // ONEUI-FALLBACK: cloud
+            leadingCircleColor = OneUi.colors.accent,
+            showDivider = false,
+            onClick = {
+                when (state) {
+                    is UpdateState.Available, is UpdateState.ReadyToInstall -> vm.installUpdate()
+                    else -> vm.checkForUpdates(silent = false)
+                }
+            },
+        )
+    }
 }

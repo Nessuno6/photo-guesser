@@ -11,8 +11,8 @@ android {
     applicationId = "com.deang.photoguesser"
     minSdk = 31
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "1.1.0"
   }
 
   buildTypes {
@@ -74,6 +74,10 @@ dependencies {
   // Join by QR: generate (tablet) and scan (phones, Google code scanner: no camera permission)
   implementation(libs.zxing.core)
   implementation(libs.play.services.code.scanner)
+  // Embedded local HTTP + WebSocket server for iPhone / browser players
+  implementation(libs.ktor.server.core)
+  implementation(libs.ktor.server.cio)
+  implementation(libs.ktor.server.websockets)
 
   testImplementation(libs.junit)
 }

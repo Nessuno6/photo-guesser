@@ -89,6 +89,7 @@ class PlayerController(
 
     private var eventsJob: Job? = null
     private var timerJob: Job? = null
+    private var localHost: HostController? = null
     private val roundFiles = HashMap<Long, File>()
     private val pendingAvatars = HashMap<Long, String>() // payloadId → player name
     private val pendingPrefetch = HashMap<Long, String>() // payloadId → photoId (sent ahead by the tablet)
@@ -97,6 +98,7 @@ class PlayerController(
 
     /** [code] = party code from a QR: connect to that tablet as soon as it's found. */
     fun start(name: String, code: String? = null) {
+        localHost = null
         _state.value = PlayerState(requestedName = name, targetCode = code)
         eventsJob?.cancel()
         eventsJob = scope.launch { link.events.collect(::onEvent) }
@@ -106,9 +108,29 @@ class PlayerController(
         }
     }
 
+    /** Joins the local [host] running on this very same device ("Host & Play" mode). */
+    fun startLocal(name: String, host: HostController) {
+        localHost = host
+        _state.value = PlayerState(
+            phase = PlayerPhase.Picking,
+            requestedName = name,
+            myName = name,
+            hostId = HostController.LOCAL_ENDPOINT,
+            hostName = host.state.value.hostName,
+            maxPhotos = host.state.value.maxPhotos,
+        )
+        eventsJob?.cancel()
+        eventsJob = scope.launch {
+            host.localMessages.collect { msg -> onEvent(LinkEvent.Message(HostController.LOCAL_ENDPOINT, msg)) }
+        }
+        host.joinLocal(playerId(), name, avatar())
+    }
+
     fun stop() {
+        val wasLocal = localHost != null
+        localHost = null
         timerJob?.cancel(); eventsJob?.cancel()
-        link.stopAll()
+        if (!wasLocal) link.stopAll()
         pendingAvatars.clear(); pendingPrefetch.clear(); prefetched.clear()
         File(context.cacheDir, "rounds").deleteRecursively()
         File(context.cacheDir, "avatars").deleteRecursively() // other players' selfies don't outlive the party
@@ -117,12 +139,17 @@ class PlayerController(
 
     /** Change name while in the lobby; the host confirms with a new Welcome (may add a number if taken). */
     fun rename(name: String) {
+        if (name.isBlank()) return
+        val lh = localHost
+        if (lh != null) { lh.sendLocal(Rename(name.trim())); return }
         val host = _state.value.hostId ?: return
-        if (name.isNotBlank()) link.send(listOf(host), Rename(name.trim()))
+        link.send(listOf(host), Rename(name.trim()))
     }
 
     /** (Re)send the profile picture to the tablet. */
     fun sendAvatar() {
+        val lh = localHost
+        if (lh != null) { lh.updateLocalAvatar(avatar()); return }
         val host = _state.value.hostId ?: return
         val file = avatar()?.takeIf { it.exists() } ?: return
         val prepared = link.prepareFile(file)
@@ -168,8 +195,24 @@ class PlayerController(
     }
 
     fun sendPhotos(selection: List<SelectedPhoto>) {
-        val host = _state.value.hostId ?: return
+        val lh = localHost
         val usable = selection.filter { it.location != null }.take(_state.value.maxPhotos)
+        if (lh != null) {
+            _state.update { it.copy(phase = PlayerPhase.Sending, sent = 0, toSend = usable.size) }
+            scope.launch {
+                val encoded = ArrayList<Triple<String, File, Pair<GeoPoint, Long>>>(usable.size)
+                for (sel in usable) {
+                    val loc = sel.location ?: continue
+                    val file = runCatching { photos.encodeForSending(sel.photo.uri) }.getOrNull() ?: continue
+                    encoded += Triple(UUID.randomUUID().toString(), file, loc to sel.photo.takenAt)
+                    _state.update { it.copy(sent = encoded.size) }
+                }
+                lh.commitLocalPhotos(encoded)
+                _state.update { if (it.phase == PlayerPhase.Sending) it.copy(phase = PlayerPhase.Waiting) else it }
+            }
+            return
+        }
+        val host = _state.value.hostId ?: return
         _state.update { it.copy(phase = PlayerPhase.Sending, sent = 0, toSend = usable.size) }
         scope.launch {
             for (sel in usable) {
@@ -200,7 +243,9 @@ class PlayerController(
         val s = _state.value
         val g = s.myGuess ?: return
         val r = s.round ?: return
-        link.send(listOfNotNull(s.hostId), Guess(r.round, g.lat, g.lng))
+        val lh = localHost
+        if (lh != null) lh.sendLocal(Guess(r.round, g.lat, g.lng))
+        else link.send(listOfNotNull(s.hostId), Guess(r.round, g.lat, g.lng))
         _state.update { it.copy(submitted = true) }
     }
 
@@ -255,10 +300,15 @@ class PlayerController(
                 is Welcome -> _state.update { it.copy(myName = m.name, hostName = m.hostName, maxPhotos = m.maxPhotos) }
                 is Lobby -> _state.update { it.copy(lobby = m, maxPhotos = m.maxPhotos, hostName = m.hostName) }
                 is RoundStart -> {
-                    _state.value.roundPhoto?.delete()
+                    if (localHost == null) _state.value.roundPhoto?.delete()
+                    val photoFile = when (m.payloadId) {
+                        HostController.LOCAL_PAYLOAD_ID -> localHost?.resolvePhotoFile(m.photoId)
+                        -1L -> prefetched.remove(m.photoId)
+                        else -> roundFiles.remove(m.payloadId)
+                    }
                     _state.update {
                         it.copy(phase = PlayerPhase.Guessing, round = m,
-                            roundPhoto = if (m.payloadId == -1L) prefetched.remove(m.photoId) else roundFiles.remove(m.payloadId),
+                            roundPhoto = photoFile,
                             myGuess = null, submitted = false, guessed = emptyList(), reveal = null, secondsLeft = m.seconds)
                     }
                     timerJob?.cancel()
@@ -284,9 +334,15 @@ class PlayerController(
                     if (early != null) onPrefetched(m.photoId, early) else pendingPrefetch[m.payloadId] = m.photoId
                 }
                 is PlayerAvatar -> {
-                    // The file may already be here (it can overtake the message).
-                    val early = roundFiles.remove(m.payloadId)
-                    if (early != null) storeAvatar(m.name, early) else pendingAvatars[m.payloadId] = m.name
+                    if (m.payloadId == HostController.LOCAL_PAYLOAD_ID) {
+                        localHost?.state?.value?.avatarOf(m.name)?.let { f ->
+                            _state.update { s -> s.copy(avatars = s.avatars + (m.name to f)) }
+                        }
+                    } else {
+                        // The file may already be here (it can overtake the message).
+                        val early = roundFiles.remove(m.payloadId)
+                        if (early != null) storeAvatar(m.name, early) else pendingAvatars[m.payloadId] = m.name
+                    }
                 }
                 else -> Unit
             }

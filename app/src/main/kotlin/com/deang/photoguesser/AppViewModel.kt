@@ -23,6 +23,8 @@ import com.deang.photoguesser.party.PlayerController
 import com.deang.photoguesser.photos.PhotoRepository
 import com.deang.photoguesser.photos.PlaceClassifier
 import com.deang.photoguesser.photos.PlaceVerdict
+import com.deang.photoguesser.update.GitHubUpdater
+import com.deang.photoguesser.update.UpdateState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -57,7 +59,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val storage = PartyStorage(app)
     private val link = NearbyLink(app)
     val leaderboard = Leaderboard(File(app.filesDir, "leaderboard.json"))
-    val host = HostController(app, link, storage, leaderboard, com.deang.photoguesser.party.FlavorStore(File(app.filesDir, "flavor.json")), viewModelScope)
+    val host = HostController(app, link, storage, leaderboard, com.deang.photoguesser.party.FlavorStore(File(app.filesDir, "flavor.json")), classifier, viewModelScope)
     private val avatarFile = File(app.filesDir, "avatar.jpg")
     /** Permanent random ID of this device's player: the leaderboard key, so nickname changes keep the points. */
     val playerId: String = prefs.getString("player_id", null) ?: java.util.UUID.randomUUID().toString().also { prefs.edit().putString("player_id", it).apply() }
@@ -77,6 +79,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val board: StateFlow<List<LeaderboardEntry>> = _board
     fun refreshBoard() { _board.value = leaderboard.all() }
     fun clearBoard() { leaderboard.clear(); refreshBoard() }
+
+    // ----------------------------------------------------------------- GitHub auto-update
+
+    private val updater = GitHubUpdater(app)
+    val appVersion: String get() = updater.currentVersion
+
+    private val _autoUpdate = MutableStateFlow(prefs.getBoolean("auto_update", true))
+    val autoUpdate: StateFlow<Boolean> = _autoUpdate
+
+    private val _updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
+    val updateState: StateFlow<UpdateState> = _updateState
+
+    init {
+        if (_autoUpdate.value) checkForUpdates(silent = true)
+    }
+
+    fun setAutoUpdate(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_update", enabled).apply()
+        _autoUpdate.value = enabled
+        if (enabled && _updateState.value is UpdateState.Idle) checkForUpdates(silent = true)
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_updateState.value is UpdateState.Checking || _updateState.value is UpdateState.Downloading) return
+        if (!silent) _updateState.value = UpdateState.Checking
+        viewModelScope.launch {
+            updater.checkLatest()
+                .onSuccess { rel ->
+                    _updateState.value = when {
+                        rel != null -> UpdateState.Available(rel)
+                        !silent -> UpdateState.UpToDate
+                        else -> UpdateState.Idle
+                    }
+                }
+                .onFailure { e ->
+                    if (!silent) _updateState.value = UpdateState.Error(e.message ?: "Could not reach GitHub")
+                }
+        }
+    }
+
+    fun installUpdate() {
+        when (val s = _updateState.value) {
+            is UpdateState.ReadyToInstall -> updater.installApk(s.apk)
+            is UpdateState.Available -> {
+                _updateState.value = UpdateState.Downloading(s.release, 0f)
+                viewModelScope.launch {
+                    updater.downloadApk(s.release) { pct ->
+                        _updateState.value = UpdateState.Downloading(s.release, pct)
+                    }.onSuccess { apk ->
+                        _updateState.value = UpdateState.ReadyToInstall(s.release, apk)
+                        updater.installApk(apk)
+                    }.onFailure { e ->
+                        _updateState.value = UpdateState.Error(e.message ?: "Download failed")
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
 
     // ----------------------------------------------------------------- profile (name + selfie)
 
@@ -118,11 +179,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun go(s: Screen) { _screen.value = s }
 
+    /** True when this device is both hosting the party AND playing in it ("Host & Play", no tablet needed). */
+    private val _hostAndPlay = MutableStateFlow(false)
+    val hostAndPlay: StateFlow<Boolean> = _hostAndPlay
+
     fun back(): Boolean {
+        if (_hostAndPlay.value && _screen.value == Screen.Host) {
+            _screen.value = Screen.Join
+            return true
+        }
         when (_screen.value) {
             Screen.Home -> return false
             Screen.Host -> host.stop()
-            Screen.Join -> { player.stop(); _selection.value = emptyList(); rejected.clear(); _joinCode.value = null }
+            Screen.Join -> {
+                player.stop()
+                if (_hostAndPlay.value) { host.stop(); _hostAndPlay.value = false }
+                _selection.value = emptyList(); rejected.clear(); _joinCode.value = null
+            }
             Screen.Solo, Screen.Leaderboard -> Unit
         }
         _screen.value = Screen.Home
@@ -132,8 +205,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ----------------------------------------------------------------- party
 
     fun hostParty() {
+        _hostAndPlay.value = false
         host.start(hostName)
         go(Screen.Host)
+    }
+
+    /** Hosts the party on this device AND joins it as a player (no separate tablet required). */
+    fun hostAndPlayParty() {
+        _hostAndPlay.value = true
+        _selection.value = emptyList()
+        rejected.clear()
+        clearUndo()
+        host.start(hostName)
+        player.startLocal(playerName, host)
+        go(Screen.Host) // start on Host lobby so friends can scan the QR, then tap "Play" to pick & guess
     }
 
     /** Party code from a scanned QR / opened link: the phone connects to that tablet automatically. */

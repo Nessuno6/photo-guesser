@@ -6,7 +6,7 @@ Built with Kotlin + Jetpack Compose, styled after Samsung One UI 9, with separat
 
 ## Features
 
-- **Party mode** — a tablet (or any device) hosts; phones join by **scanning a QR code** or picking the host from a list. Connection runs over Google Nearby Connections (Bluetooth / Wi-Fi), no internet or server needed.
+- **Party mode & Host & Play** — a tablet (or any device) hosts, or one phone taps **Host & play** to host and play at the same time (no tablet needed). Android phones join via Nearby Connections (Bluetooth / Wi-Fi); **iPhones join via Safari + Apple Shortcut** on the same Wi-Fi with host-side ML filtering.
 - **Photos proposed automatically** — each phone suggests random photos *of places* (on-device ML Kit filter skips screenshots, indoor shots, food and selfies), spread across different trips. Swap any photo before sending, with undo. Optional **photo pool**: pick only from one album.
 - **Two ways to play**
   - *Speed bonus on*: everyone plays at their own pace, each in their own random order; the tablet shows live progress and a carousel of finished photos.
@@ -15,7 +15,17 @@ Built with Kotlin + Jetpack Compose, styled after Samsung One UI 9, with separat
 - **Host options** — time per photo, photos per player, end the game/round early when X% are done, owner can guess their own photo, editable roasts & motivational quotes.
 - **Profiles** — nickname + selfie (shown as map pins), permanent per-device ID so the **leaderboard** keeps your points when you rename.
 - **Il Sindaco** — the winner gets crowned. *Jakinop!*
-- **Satellite map** (Esri World Imagery + labels) or street map (OpenStreetMap), solo mode, privacy: the host deletes all received photos when the party ends.
+- **Satellite map** (Esri World Imagery + labels) or street map (OpenStreetMap), solo mode, **GitHub auto-update** setting, privacy: the host deletes all received photos when the party ends.
+
+## iPhone players
+
+iPhones don't need an app—scan the QR code below with your iPhone Camera to open the **1-minute iPhone Shortcut & join guide** ([docs/iphone-setup.md](docs/iphone-setup.md)):
+
+<p align="left">
+  <a href="docs/iphone-setup.md">
+    <img src="docs/iphone-setup-qr.png" alt="QR code for iPhone setup instructions" width="200" />
+  </a>
+</p>
 
 ## Install
 

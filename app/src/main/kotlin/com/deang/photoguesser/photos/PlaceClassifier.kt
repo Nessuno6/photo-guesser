@@ -44,10 +44,30 @@ class PlaceClassifier(private val context: Context) {
         return verdict
     }
 
+    /** Classifies an in-memory bitmap (used by the host to filter incoming iPhone/web photos without saving them). */
+    suspend fun classifyBitmap(bmp: Bitmap): PlaceVerdict = runCatching {
+        val maxSide = maxOf(bmp.width, bmp.height)
+        val input = if (maxSide > 384) {
+            val s = 384f / maxSide
+            Bitmap.createScaledBitmap(bmp, (bmp.width * s).toInt().coerceAtLeast(1), (bmp.height * s).toInt().coerceAtLeast(1), true)
+        } else bmp
+        try {
+            classifyLabels(labeler.process(InputImage.fromBitmap(input, 0)).await())
+        } finally {
+            if (input !== bmp) input.recycle()
+        }
+    }.getOrDefault(PlaceVerdict.Maybe)
+
     private suspend fun label(uri: Uri): PlaceVerdict {
         val bmp = withContext(Dispatchers.IO) { thumbnail(uri) }
-        val labels = labeler.process(InputImage.fromBitmap(bmp, 0)).await()
-        bmp.recycle()
+        return try {
+            classifyLabels(labeler.process(InputImage.fromBitmap(bmp, 0)).await())
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private fun classifyLabels(labels: List<com.google.mlkit.vision.label.ImageLabel>): PlaceVerdict {
         var outdoor = 0f; var indoor = 0f
         for (l in labels) {
             val name = l.text.lowercase()
