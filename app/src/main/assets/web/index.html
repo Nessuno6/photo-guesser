@@ -18,10 +18,11 @@
     .pad { padding: 18px; }
     .stack { display: flex; flex-direction: column; gap: 12px; }
     .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .oui-btn, .oui-text-btn, .oui-chip, .map-toggle button { box-sizing: border-box; }
     .btn-primary { background: var(--oui-accent); color: #fff; justify-content: center; width: 100%; min-height: 48px; }
     .btn-tonal { background: var(--oui-container); color: var(--oui-on); justify-content: center; width: 100%; min-height: 46px; }
     .btn-primary[disabled], .btn-tonal[disabled] { opacity: .45; pointer-events: none; }
-    .field { width: 100%; height: 50px; border: 0; outline: 0; border-radius: var(--oui-r-capsule); background: var(--oui-surface); color: var(--oui-on); font: 17px var(--oui-font); padding: 0 20px; }
+    .field { width: 100%; height: 50px; border: 0; outline: 0; border-radius: var(--oui-r-capsule); background: var(--oui-container); color: var(--oui-on); font: 17px var(--oui-font); padding: 0 20px; }
     .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
     .thumb { position: relative; aspect-ratio: 1; border-radius: var(--oui-r-tile); overflow: hidden; background: var(--oui-container); }
     .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -96,13 +97,14 @@
       <div style="font-size:18px;font-weight:700">Send your photos</div>
       <div id="pickSub" class="sub">Pick random photos from your iPhone. The host automatically skips screenshots &amp; indoor shots in memory and spreads them across trips.</div>
       <button id="shortcutBtn" class="oui-btn btn-primary">Pick random photos (iPhone Shortcut)</button>
+      <a href="/PhotoGuesser.shortcut" class="oui-btn btn-tonal" style="text-decoration:none">First time? Install iPhone Shortcut (1 tap)</a>
       <label class="oui-btn btn-tonal" style="cursor:pointer">
         Or pick photos manually
         <input id="manualInput" type="file" accept="image/*" multiple class="hidden" />
       </label>
       <div id="uploadStatus" class="sub hidden"></div>
       <details>
-        <summary>First time? Set up the iPhone Shortcut (1 min)</summary>
+        <summary>Manual Shortcut steps (if 1-tap install doesn't open)</summary>
         <ol class="steps">
           <li>Open Apple <b>Shortcuts</b> → tap <b>+</b> → name it <b>PhotoGuesser</b>.</li>
           <li>Add <b>Find Photos</b>: filter <i>Is Not a Screenshot</i> and <i>Media Type is Image</i>, Sort by <b>Random</b>, Limit <b>35</b>.</li>

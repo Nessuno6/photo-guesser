@@ -12,9 +12,14 @@ You don't need to install any app from the App Store—just join over the same W
 
 ---
 
-## Step 2: One-time iPhone Shortcut setup (1 minute)
+## Step 2: One-time iPhone Shortcut install (1 tap)
 
-To automatically pick random geotagged photos from your Photos library (with GPS kept intact and screenshots skipped—just like Android), create this short Apple Shortcut **once**:
+Download and add the signed **`PhotoGuesser`** Apple Shortcut once on your iPhone:
+
+- **[Install PhotoGuesser.shortcut (1 tap)](https://github.com/Nessuno6/photo-guesser/raw/main/docs/PhotoGuesser.shortcut)** — tap to download, open it in Apple **Shortcuts**, and tap **Add Shortcut**. *(You can also install it offline directly from the host's Safari page via **"First time? Install iPhone Shortcut (1 tap)"**.)*
+
+<details>
+<summary>Or build the Shortcut manually (1 minute)</summary>
 
 1. Open the built-in Apple **Shortcuts** app → tap **+** → rename it **`PhotoGuesser`** (exact spelling).
 2. Add action **Find Photos**:
@@ -39,6 +44,8 @@ To automatically pick random geotagged photos from your Photos library (with GPS
    3. *(End If)*
 4. *(End Repeat)*
 5. *(Optional)* Add **Replace Text** (`Replace "/api/candidate" with "/?propose=1&"` in `Shortcut Input`), then **Open URLs** (`Updated Text`) so it jumps straight back to Safari automatically.
+
+</details>
 
 ---
 

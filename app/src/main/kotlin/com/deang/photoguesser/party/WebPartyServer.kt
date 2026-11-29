@@ -157,6 +157,11 @@ class WebPartyServer(
                             val css = context.assets.open("web/oneui.css").bufferedReader().use { it.readText() }
                             call.respondText(css, ContentType.Text.CSS)
                         }
+                        get("/PhotoGuesser.shortcut") {
+                            val bytes = context.assets.open("web/PhotoGuesser.shortcut").use { it.readBytes() }
+                            call.response.header(HttpHeaders.ContentDisposition, "inline; filename=\"PhotoGuesser.shortcut\"")
+                            call.respondBytes(bytes, ContentType.Application.OctetStream)
+                        }
                         get("/api/info") {
                             val (hostName, partyCode, maxPhotos) = hostInfo()
                             call.respondText(
